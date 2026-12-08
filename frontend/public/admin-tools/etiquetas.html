@@ -490,6 +490,11 @@
       .settings-list-row.sector-row {
         grid-template-columns: minmax(0, 1fr) auto;
       }
+      .settings-list-row .sector-edit {
+        display: grid;
+        gap: 4px;
+        min-width: 0;
+      }
       .settings-list-row.fixed-row {
         grid-template-columns: minmax(140px, 1fr) minmax(130px, 0.8fr) 75px auto auto;
       }
@@ -1036,6 +1041,17 @@
         .romaneio-sheet td.romaneio-local,
         .romaneio-sheet th.romaneio-local {
           text-align: left;
+        }
+        .romaneio-sheet td.romaneio-local {
+          width: 40%;
+        }
+        .romaneio-sheet .romaneio-addr {
+          display: block;
+          margin-top: 1mm;
+          font-size: 8pt;
+          font-weight: normal;
+          line-height: 1.25;
+          color: #333;
         }
         .romaneio-sheet th {
           background: #1e3a8a;
@@ -1665,7 +1681,7 @@
           const resposta = await fetch(adminApi, {
             method: "PUT",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${portalToken}` },
-            body: JSON.stringify({ dados: { orders: state.orders, settings: { rules: state.rules, products: state.products, destinations: state.destinations, fixed: state.fixed, validityRules: state.validityRules, archivedOrders: state.archivedOrders, afIgarata: state.afIgarata } } })
+            body: JSON.stringify({ dados: { orders: state.orders, settings: { rules: state.rules, products: state.products, destinations: state.destinations, addresses: state.addresses, fixed: state.fixed, validityRules: state.validityRules, archivedOrders: state.archivedOrders, afIgarata: state.afIgarata } } })
           });
           if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
           const badge = document.getElementById("pendingBadge");
@@ -1970,6 +1986,27 @@
         ],
       };
 
+      // Endereços de entrega da Paraibuna (saem no romaneio, embaixo do local).
+      // Extraídos das planilhas "PARAIBUNA (1).xlsx" (cidade, 6ª feira) e
+      // "PARAIBUNA pão ROÇA.xlsx" (roça, 3ª feira). Editáveis em Configurações.
+      const PARAIBUNA_ADDRESSES = {
+        // Cidade
+        "CRECHE MUNICIPAL IRMÃ HILDA": "Entregar na Irmã Hilda",
+        "EMEI D. SANTINHA MOURA": "Entregar na Irmã Hilda",
+        "EMEF IRMÃ ZOÉ": "Entregar na EMEF Irmã Irene Lopes",
+        "INSTITUTO SANTO ANTÔNIO": "Entregar no Instituto",
+        "CAPS": "R. Major Soares, 170 — portão de entrada de carro oficial (referência: Santa Casa)",
+        "MOTORISTAS": "Sala dos motoristas — entregar na garagem",
+        "CASA ABRIGO": "Abrigo Nossa Senhora das Graças — entregar no abrigo",
+        "BEM-ESTAR SOCIAL": "Av. João Elías Calazans, 356",
+        // Roça
+        "EMEIF GERALDO MARTINS": "Bairro do Espírito Santo, s/nº (Rodovia dos Tamoios, Km 38,5 — 7,5 km adentro em Estrada Municipal)",
+        "NEI ESPÍRITO SANTO": "NEI Maria Teresa César Teixeira — Bairro do Espírito Santo, s/nº (Rodovia dos Tamoios, Km 38,5 — 7,5 km adentro em Estrada Municipal)",
+        "EMEIF OTACÍLIA": "Estrada Roberto Camargo da Silva, s/nº, Bairro do Comércio (Rodovia dos Tamoios, Km 45 — 3 km adentro em Estrada Municipal)",
+        "NEI BAIRRO DO SALTO": "NEI Roque Vieira Gonçalves, Bairro São Germano, s/nº (Rodovia dos Tamoios, Km 29 — 3 km adentro em Estrada Municipal)",
+        "EMEIF BAIRRO DO CEDRO": "Praça Nossa Senhora do Cedro, nº 3, Bairro do Cedro (Rodovia Professor Alfredo Rolim de Moura, Km 128)",
+      };
+
       const JOHNSON_SECTORS = [
         "FAB II - ACAB. SUTURAS",
         "AMBULATÓRIO J&J",
@@ -2168,6 +2205,8 @@
           margarina: [...JOHNSON_SECTORS],
           genericas: [],
         },
+        // Endereço por local (chave = nome em maiúsculas), usado no romaneio de Paraibuna.
+        addresses: { ...PARAIBUNA_ADDRESSES },
         fixed: JSON.parse(JSON.stringify(DEFAULT_FIXED)),
         orders: [],
         archivedOrders: [],
@@ -2186,6 +2225,9 @@
       const normalizeName = (value) =>
         value.trim().replace(/\s+/g, " ");
       const titleName = (value) => normalizeName(value).toLocaleLowerCase("pt-BR").replace(/(^|[\s-])\p{L}/gu, (m) => m.toLocaleUpperCase("pt-BR"));
+      // Endereços são guardados pela chave do nome do local (sem diferenciar maiúsculas).
+      const addressKey = (name) => normalizeName(String(name || "")).toLocaleUpperCase("pt-BR");
+      const addressFor = (name) => state.addresses[addressKey(name)] || "";
       const escapeHtml = (value) =>
         String(value).replace(
           /[&<>"']/g,
@@ -3057,16 +3099,36 @@
 
         const sectorKey = settingsSectorKey(),
           sectors = state.destinations[sectorKey] || [];
+        const showAddress = state.settingsDelivery === "paraibuna";
         el("settingsSectorList").innerHTML = sectors.length
           ? sectors
               .map(
                 (name, index) =>
-                  `<div class="settings-list-row sector-row"><strong>${escapeHtml(
+                  `<div class="settings-list-row sector-row"><div class="sector-edit"><strong>${escapeHtml(
                     name
-                  )}</strong><button class="remove-setting" type="button" data-remove-sector="${index}">Remover</button></div>`
+                  )}</strong>${
+                    showAddress
+                      ? `<input type="text" maxlength="160" value="${escapeHtml(
+                          addressFor(name)
+                        )}" placeholder="Endereço (sai no romaneio)" aria-label="Endereço de ${escapeHtml(
+                          name
+                        )}" data-sector-address="${index}">`
+                      : ""
+                  }</div><button class="remove-setting" type="button" data-remove-sector="${index}">Remover</button></div>`
               )
               .join("")
           : '<div class="empty-state"><p>Nenhum setor cadastrado nesta aba.</p></div>';
+        document.querySelectorAll("[data-sector-address]").forEach(
+          (input) =>
+            (input.onchange = () => {
+              const name = sectors[Number(input.dataset.sectorAddress)];
+              if (!name) return;
+              // Guarda vazio também: assim dá para apagar um endereço padrão.
+              state.addresses[addressKey(name)] = normalizeName(input.value);
+              saveLocal();
+              el("settingsCatalogMessage").textContent = "Endereço salvo.";
+            })
+        );
         document.querySelectorAll("[data-remove-sector]").forEach(
           (button) =>
             (button.onclick = () => {
@@ -3765,7 +3827,11 @@
           .join("")}<th>Pacotes</th><th>Recebido por (nome / assinatura)</th></tr></thead><tbody>${list
           .map(
             (r, i) =>
-              `<tr><td>${i + 1}</td><td class="romaneio-local">${esc(r.destination)}</td>${products
+              `<tr><td>${i + 1}</td><td class="romaneio-local">${esc(r.destination)}${
+                addressFor(r.destination)
+                  ? `<small class="romaneio-addr">${esc(addressFor(r.destination))}</small>`
+                  : ""
+              }</td>${products
                 .map((p) => `<td class="rom-${esc(p.id)}">${r.qty[p.id] ? r.qty[p.id] : "—"}</td>`)
                 .join("")}<td>${r.packages}</td><td class="romaneio-sign"></td></tr>`
           )
@@ -4425,6 +4491,7 @@ doc.save(pdfName());
               rules: state.rules,
               products: state.products,
               destinations: state.destinations,
+              addresses: state.addresses,
               fixed: state.fixed,
               validityRules: state.validityRules,
               archivedOrders: state.archivedOrders,
@@ -4508,6 +4575,9 @@ doc.save(pdfName());
                 if (Array.isArray(settings.destinations[key]))
                   state.destinations[key] = settings.destinations[key];
               });
+            // Endereços salvos por cima dos padrões (vazio = endereço apagado).
+            if (settings.addresses && typeof settings.addresses === "object")
+              state.addresses = { ...PARAIBUNA_ADDRESSES, ...settings.addresses };
             if (
               settings.fixed &&
               settings.fixed.igarata &&
