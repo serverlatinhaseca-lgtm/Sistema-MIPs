@@ -2273,6 +2273,21 @@
               margarine === "sem" ? "sem-" : ""
             }margarina`
         ) || productsFor("margarina")[0];
+      // Fabricação do pão com margarina: 1º turno no dia da entrega; 2º e 3º
+      // depois da data base (regra "2º e 3º turnos: fabricação após a data base").
+      // Domínio (12/12/2026): no domingo o forno não trabalha — todos os turnos
+      // são fabricados no sábado anterior, então a validade toda é do sábado.
+      const margarinaManufactureDate = (deliveryDate, shift) => {
+        if (!deliveryDate) return "";
+        const isSunday = new Date(`${deliveryDate}T12:00:00`).getDay() === 0;
+        if (isSunday) return addDays(deliveryDate, -1);
+        return (shift || "SEM TURNO") === "1º TURNO"
+          ? deliveryDate
+          : addDays(
+              deliveryDate,
+              Number(state.rules.secondShiftManufactureDays ?? 1)
+            );
+      };
       const weekday = (date) =>
         date
           ? new Intl.DateTimeFormat("pt-BR", { weekday: "long" }).format(
@@ -2522,10 +2537,7 @@
             );
           // 1º turno fabrica no dia da entrega; 2º/3º fabricam após a data
           // base (regra "2º e 3º turnos: fabricação após a data base", padrão +1 = dia seguinte).
-          const margarinaManufactureDate = (deliveryDate, shift) =>
-            (shift || "SEM TURNO") === "1º TURNO"
-              ? deliveryDate
-              : addDays(deliveryDate, Number(state.rules.secondShiftManufactureDays ?? 1));
+          // No domingo todos os turnos saem do sábado (margarinaManufactureDate).
           const buildSection = (kind) => {
             const first = [],
               rest = [];
@@ -2878,9 +2890,12 @@
             : "<strong>Fabricação e validade automáticas</strong><span>Informe a entrega para calcular as datas.</span>";
         } else if (state.delivery === "margarina") {
           const bread = margarinaBread(state.date);
-          const manufacture = state.date && bread ? state.date : "";
-          const manufactureLater = state.date && bread ? addDays(state.date, Number(state.rules.secondShiftManufactureDays ?? 1)) : "";
+          const manufacture = state.date && bread ? margarinaManufactureDate(state.date, "1º TURNO") : "";
+          const manufactureLater = state.date && bread ? margarinaManufactureDate(state.date, "2º TURNO") : "";
           const validityDays = bread === "frances" ? state.rules.frenchMargarineValidityDays : state.rules.milkMargarineValidityDays;
+          const sundayHint = state.date && new Date(`${state.date}T12:00:00`).getDay() === 0
+            ? "<small>Domingo: todos os turnos fabricados no sábado</small>"
+            : "<small>Dom/qua = leite • Seg–ter–qui = francês</small>";
           el("johnsonRule").innerHTML = !state.date
             ? "<strong>Fabricação e validade automáticas</strong><span>Informe a entrega para calcular as datas.</span>"
             : !bread
@@ -2895,7 +2910,7 @@
                 manufactureLater
               )} • Val.: ${formatDate(
                 addDays(manufactureLater, validityDays)
-              )}</span><small>Dom/qua = leite • Seg–ter–qui = francês</small>`;
+              )}</span>${sundayHint}`;
         }
       }
 
