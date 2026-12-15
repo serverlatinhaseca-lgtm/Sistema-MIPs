@@ -1,6 +1,6 @@
 {
   "name": "portal-mips-api",
-  "version": "2.19.4",
+  "version": "2.19.5",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
