@@ -11,6 +11,7 @@
 |---|---|---|
 | 21/12/2026 a 03/01/2027 | Secretaria da Educação, Garagem | Suspender |
 | 21/12/2026 até novo aviso | Merenda Escolar | Suspender |
+| 21/12/2026 até novo aviso | 10 escolas e creches (pedido do mantenedor, fora da mensagem) | Suspender |
 | 04/01/2027 até novo aviso | Garagem | 15 francês (base normal: 50) |
 
 A Secretaria da Educação volta sozinha à base (20 de leite) em 04/01/2027.
@@ -18,7 +19,6 @@ A Secretaria da Educação volta sozinha à base (20 de leite) em 04/01/2027.
 ## A confirmar
 
 - A mensagem diz "Data: 04/01/27, entregar 15 unidades na Garagem". Foi lançado como 15 por dia **a partir** de 04/01; se for só naquele dia, pôr 04/01/2027 no campo "Até".
-- A mensagem não cita as escolas. Elas foram zeradas à mão nos dias 15 a 18/12, mas a base continua com as quantidades normais a partir de 21/12.
 
 ## Teste
 
