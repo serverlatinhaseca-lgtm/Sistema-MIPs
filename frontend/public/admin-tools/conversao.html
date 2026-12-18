@@ -788,13 +788,15 @@
         el("itemsTable").querySelectorAll("[data-man-del]").forEach((b) => (b.onclick = () => { ui.manual.splice(Number(b.dataset.manDel), 1); renderConv(); }));
         const rem = el("rememberClient");
         if (rem) rem.onclick = () => {
-          client.match = [client.match, rep.clientName].filter((s) => String(s || "").trim()).join(", ");
+          const cur = clientById(client.id); // `client` fica velho depois de sincronizar
+          if (!cur) return;
+          cur.match = [cur.match, rep.clientName].filter((s) => String(s || "").trim()).join(", ");
           save();
           renderConv();
         };
         const nf = el("newFromPdf");
         if (nf) nf.onclick = () => {
-          const c = { ...clone(client), id: newId("cli"), name: rep.clientName, match: rep.clientName };
+          const c = { ...clone(clientById(client.id) || client), id: newId("cli"), name: rep.clientName, match: rep.clientName };
           data.clients.push(c);
           ui.clientId = c.id;
           save();
@@ -905,9 +907,9 @@
           <div ${isSum(c) ? "hidden" : ""}>
           <h3>Converter o total em</h3>
           <div class="scroll"><table class="grid"><thead><tr><th>Pão</th><th>Preço un.</th><th>Unid.</th><th>% do total</th><th></th></tr></thead><tbody>
-            ${c.targets.map((t, i) => `<tr><td><input data-tg="${i}" data-f="name" value="${esc(t.name)}" /></td><td><input class="n" data-tg="${i}" data-f="price" value="${esc(String(t.price).replace(".", ","))}" inputmode="decimal" /></td>
-              <td><input data-tg="${i}" data-f="unit" value="${esc(t.unit || "und")}" style="width:70px" /></td><td><input class="n" data-tg="${i}" data-f="pct" value="${esc(String(t.pct).replace(".", ","))}" inputmode="decimal" /></td>
-              <td><button type="button" class="btn small danger" data-tg-del="${i}">×</button></td></tr>`).join("")}
+            ${c.targets.map((t) => `<tr><td><input data-tg="${esc(t.id)}" data-f="name" value="${esc(t.name)}" /></td><td><input class="n" data-tg="${esc(t.id)}" data-f="price" value="${esc(String(t.price).replace(".", ","))}" inputmode="decimal" /></td>
+              <td><input data-tg="${esc(t.id)}" data-f="unit" value="${esc(t.unit || "und")}" style="width:70px" /></td><td><input class="n" data-tg="${esc(t.id)}" data-f="pct" value="${esc(String(t.pct).replace(".", ","))}" inputmode="decimal" /></td>
+              <td><button type="button" class="btn small danger" data-tg-del="${esc(t.id)}">×</button></td></tr>`).join("")}
             <tr class="total"><td class="left" colspan="3">Soma das porcentagens</td><td id="pctSum">${fmt(pctSum)}%</td><td></td></tr>
           </tbody></table></div>
           <div class="toolbar" style="margin-top:8px"><button type="button" class="btn small" id="tgAdd">+ Pão de conversão</button><span class="hint">Pão com 0% não entra na divisão, mas aparece em "Se fosse tudo em um pão só".</span></div>
@@ -929,26 +931,37 @@
           </tbody></table></div>` : `<p class="hint">Nenhum — os itens são reconhecidos pelo nome.</p>`}`;
 
         const body = el("cliBody");
-        body.querySelectorAll("[data-cli]").forEach((inp) => (inp.oninput = () => { c[inp.dataset.cli] = inp.value; save(); }));
-        body.querySelectorAll("[data-cli=name]").forEach((inp) => (inp.onchange = () => renderClients()));
-        el("cliMode").onchange = (e) => { if (e.target.value) c.mode = e.target.value; else delete c.mode; save(); renderClients(); };
-        body.querySelectorAll("[data-tg]").forEach((inp) => (inp.oninput = () => {
-          const row = c.targets[Number(inp.dataset.tg)];
-          row[inp.dataset.f] = ["price", "pct"].includes(inp.dataset.f) ? toNum(inp.value) : inp.value;
-          el("pctSum").textContent = `${fmt(c.targets.reduce((s, t) => s + toNum(t.pct), 0))}%`;
+        // Cada sincronização troca `data` por um objeto novo e, com o cursor num campo, a tela não é
+        // redesenhada: busque o cliente atual pelo id a cada edição. Não usar `c` dentro dos eventos,
+        // senão só a 1ª edição é salva e as seguintes vão para um objeto descartado.
+        const cid = c.id;
+        const edit = (fn, redraw = true) => {
+          const cur = clientById(cid);
+          if (!cur) return renderClients(); // excluído em outra aba
+          cur.prices = cur.prices || {};
+          fn(cur);
           save();
-        }));
-        body.querySelectorAll("[data-own]").forEach((inp) => (inp.oninput = () => { c.prices[inp.dataset.own] = toNum(inp.value); save(); }));
-        body.querySelectorAll("[data-link-del]").forEach((b) => (b.onclick = () => {
-          const rest = { ...(c.aliases || {}) };
+          if (redraw) renderClients();
+        };
+        body.querySelectorAll("[data-cli]").forEach((inp) => (inp.oninput = () => edit((cur) => { cur[inp.dataset.cli] = inp.value; }, false)));
+        body.querySelectorAll("[data-cli=name]").forEach((inp) => (inp.onchange = () => renderClients()));
+        el("cliMode").onchange = (e) => edit((cur) => { if (e.target.value) cur.mode = e.target.value; else delete cur.mode; });
+        body.querySelectorAll("[data-tg]").forEach((inp) => (inp.oninput = () => edit((cur) => {
+          const row = cur.targets.find((t) => t.id === inp.dataset.tg);
+          if (!row) return;
+          row[inp.dataset.f] = ["price", "pct"].includes(inp.dataset.f) ? toNum(inp.value) : inp.value;
+          el("pctSum").textContent = `${fmt(cur.targets.reduce((s, t) => s + toNum(t.pct), 0))}%`;
+        }, false)));
+        body.querySelectorAll("[data-own]").forEach((inp) => (inp.oninput = () => edit((cur) => { cur.prices[inp.dataset.own] = toNum(inp.value); }, false)));
+        body.querySelectorAll("[data-link-del]").forEach((b) => (b.onclick = () => edit((cur) => {
+          const rest = { ...(cur.aliases || {}) };
           delete rest[b.dataset.linkDel];
-          c.aliases = rest;
-          save(); renderClients();
-        }));
-        body.querySelectorAll("[data-own-del]").forEach((b) => (b.onclick = () => { delete c.prices[b.dataset.ownDel]; save(); renderClients(); }));
-        body.querySelectorAll("[data-tg-del]").forEach((b) => (b.onclick = () => { c.targets.splice(Number(b.dataset.tgDel), 1); save(); renderClients(); }));
-        el("tgAdd").onclick = () => { c.targets.push({ id: newId("t"), name: "Novo pão", price: 1, pct: 0, unit: "und" }); save(); renderClients(); };
-        el("ownAdd").onclick = () => { const p = productById(el("ownProd").value); if (!p) return; c.prices[p.id] = toNum(p.price); save(); renderClients(); };
+          cur.aliases = rest;
+        })));
+        body.querySelectorAll("[data-own-del]").forEach((b) => (b.onclick = () => edit((cur) => { delete cur.prices[b.dataset.ownDel]; })));
+        body.querySelectorAll("[data-tg-del]").forEach((b) => (b.onclick = () => edit((cur) => { cur.targets = cur.targets.filter((t) => t.id !== b.dataset.tgDel); })));
+        el("tgAdd").onclick = () => edit((cur) => { cur.targets.push({ id: newId("t"), name: "Novo pão", price: 1, pct: 0, unit: "und" }); });
+        el("ownAdd").onclick = () => { const p = productById(el("ownProd").value); if (p) edit((cur) => { cur.prices[p.id] = toNum(p.price); }); };
       }
 
       // ---------- Produtos e preços (tabela única) ----------
@@ -957,9 +970,9 @@
         const aliases = Object.entries(data.aliases || {});
         el("prodBody").innerHTML = `
           <div class="scroll"><table class="grid"><thead><tr><th>Produto</th><th>Preço un.</th><th>Unid.</th><th>Preço diferente em</th><th></th></tr></thead><tbody>
-            ${data.products.map((p, i) => `<tr><td><input data-pr="${i}" data-f="name" value="${esc(p.name)}" style="min-width:280px" /></td><td><input class="n" data-pr="${i}" data-f="price" value="${esc(String(p.price).replace(".", ","))}" inputmode="decimal" /></td>
-              <td><input data-pr="${i}" data-f="unit" value="${esc(p.unit || "")}" style="width:60px;min-width:60px" placeholder="und" title="Só para mostrar na soma (ex.: kg, und)" /></td>
-              <td class="left hint">${esc(owners(p.id).join(", "))}</td><td><button type="button" class="btn small danger" data-pr-del="${i}">×</button></td></tr>`).join("")}
+            ${data.products.map((p) => `<tr><td><input data-pr="${esc(p.id)}" data-f="name" value="${esc(p.name)}" style="min-width:280px" /></td><td><input class="n" data-pr="${esc(p.id)}" data-f="price" value="${esc(String(p.price).replace(".", ","))}" inputmode="decimal" /></td>
+              <td><input data-pr="${esc(p.id)}" data-f="unit" value="${esc(p.unit || "")}" style="width:60px;min-width:60px" placeholder="und" title="Só para mostrar na soma (ex.: kg, und)" /></td>
+              <td class="left hint">${esc(owners(p.id).join(", "))}</td><td><button type="button" class="btn small danger" data-pr-del="${esc(p.id)}">×</button></td></tr>`).join("")}
           </tbody></table></div>
           <div class="toolbar" style="margin-top:8px"><button type="button" class="btn small" id="prAdd">+ Produto</button></div>
           ${aliases.length ? `<h3>Vínculos antigos, valendo para todos (${aliases.length})</h3><div class="scroll"><table class="grid"><thead><tr><th>Item do relatório</th><th>Produto</th><th>Fator</th><th></th></tr></thead><tbody>
@@ -967,14 +980,15 @@
           </tbody></table></div>` : `<p class="hint">Os itens do relatório já vinculados (produto escolhido ou "não cobrar") ficam <strong>em cada cliente</strong>, em "Regras dos clientes".</p>`}`;
         const body = el("prodBody");
         body.querySelectorAll("[data-pr]").forEach((inp) => (inp.oninput = () => {
-          const row = data.products[Number(inp.dataset.pr)];
+          const row = productById(inp.dataset.pr); // pelo id: a posição muda quando outra aba mexe na lista
+          if (!row) return;
           row[inp.dataset.f] = inp.dataset.f === "price" ? toNum(inp.value) : inp.value;
           save();
         }));
         body.querySelectorAll("[data-pr-del]").forEach((b) => (b.onclick = () => {
-          const p = data.products[Number(b.dataset.prDel)];
-          if (!confirm(`Remover "${p.name}" da tabela de preços?`)) return;
-          data.products.splice(Number(b.dataset.prDel), 1);
+          const p = productById(b.dataset.prDel);
+          if (!p || !confirm(`Remover "${p.name}" da tabela de preços?`)) return;
+          data.products = data.products.filter((x) => x.id !== p.id);
           data.clients.forEach((c) => { if (c.prices) delete c.prices[p.id]; });
           save(); renderProducts();
         }));
