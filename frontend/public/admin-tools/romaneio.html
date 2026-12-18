@@ -61,6 +61,12 @@
       .seg button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--ink); font-weight: 700; cursor: pointer; }
       .seg button.active { background: var(--soft); color: var(--orange-dark); }
       .msg { min-height: 18px; color: var(--green); font-size: 13px; font-weight: 700; }
+      .msg.error { color: #a32a17; }
+      .checks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 12px; }
+      .check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+      .bulk-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
+      .bulk-block { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 10px; }
+      .bulk-block > .check:first-child { font-weight: 800; }
       .print-area { display: none; }
 
       /* ---------- Cores (tela e impressão) ----------
@@ -199,6 +205,32 @@
         <div class="scroll" id="billingTable"></div>
       </section>
 
+      <!-- EDIÇÃO EM MASSA -->
+      <section class="panel" id="viewBulk" hidden>
+        <h2>Edição em massa</h2>
+        <p class="sub">Suspenda entregas (férias, recesso) ou mude a quantidade de vários clientes de uma vez, por período. Vale sobre a base de cada dia; o dia só conta no financeiro quando for editado ou impresso.</p>
+        <div class="toolbar">
+          <label class="field">De<input type="date" id="bulkFrom" /></label>
+          <label class="field">Até (vazio = até novo aviso)<input type="date" id="bulkTo" /></label>
+          <label class="field">O que fazer<select id="bulkAction"><option value="suspender">Suspender entregas</option><option value="definir">Definir quantidade</option></select></label>
+          <label class="field" data-bulk-qty hidden>Francês<input type="number" min="0" step="1" id="bulkQ0" placeholder="não muda" style="width:110px" /></label>
+          <label class="field" data-bulk-qty hidden>Leite<input type="number" min="0" step="1" id="bulkQ1" placeholder="não muda" style="width:110px" /></label>
+          <label class="field" data-bulk-qty hidden>Integral<input type="number" min="0" step="1" id="bulkQ2" placeholder="não muda" style="width:110px" /></label>
+          <label class="field">Observação<input type="text" id="bulkNote" maxlength="120" placeholder="Ex.: férias" style="min-width:200px" /></label>
+        </div>
+        <div class="checks" id="bulkDays"></div>
+        <div class="bulk-clients" id="bulkClients"></div>
+        <label class="check"><input type="checkbox" id="bulkSaved" /> Mudar também os dias já salvos do período (altera o financeiro)</label>
+        <div class="toolbar" style="margin-top:12px">
+          <button class="btn primary" type="button" id="bulkApply">Aplicar edição em massa</button>
+          <button class="btn" type="button" id="bulkCancel" hidden>Cancelar alteração</button>
+        </div>
+        <div class="msg" id="bulkMsg"></div>
+        <h2 style="margin-top:18px">Edições programadas</h2>
+        <p class="sub">Se duas valerem para o mesmo cliente e dia, vale a mais recente. Remover ou alterar não mexe em dias já salvos.</p>
+        <div class="scroll" id="bulkList"></div>
+      </section>
+
       <!-- CLIENTES E BASES -->
       <section class="panel" id="viewBase" hidden>
         <h2>Clientes e base por dia da semana</h2>
@@ -303,12 +335,12 @@
         return { clients, base };
       }
       function defaultData() {
-        return { ...defaultBase(), days: {}, rules: { kgPerUnit: 0.05, packMax: { frances: 20, leite: 30, integral: 20 } } };
+        return { ...defaultBase(), days: {}, rules: { kgPerUnit: 0.05, packMax: { frances: 20, leite: 30, integral: 20 }, schedules: [] } };
       }
 
       // ---------- Estado ----------
       let data = defaultData();
-      const ui = { view: "day", date: "", month: "", baseDay: "seg", loaded: false };
+      const ui = { view: "day", date: "", month: "", baseDay: "seg", loaded: false, bulkSel: new Set(), bulkEdit: null };
 
       const el = (id) => document.getElementById(id);
       const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -364,16 +396,25 @@
           if (synced) localStorage.setItem(SYNC_KEY, JSON.stringify(synced));
         } catch {}
       }
+      // Edições em massa: mescladas uma a uma pelo id (alterar = remover + criar com id novo).
+      function mergeSchedules(local, server, base) {
+        const has = (list, id) => list.some((s) => s.id === id);
+        const kept = server.filter((s) => has(local, s.id) || !has(base, s.id));
+        const added = local.filter((s) => !has(server, s.id) && !has(base, s.id));
+        return clone([...kept, ...added]).sort((a, b) => a.id - b.id);
+      }
       // Sem "base" (navegador de antes desta versão) não dá para saber o que mudou:
       // vale o banco, recuperando só o que claramente nunca chegou lá.
       function mergeData(local, server, base) {
         if (!server) return clone(local);
         const result = clone(server);
         const defaults = defaultData();
+        const part = (d, k) => (k === "rules" ? { ...d.rules, schedules: [] } : d[k]);
         ["clients", "base", "rules"].forEach((k) => {
-          const changed = base ? !equal(local[k], base[k]) : equal(server[k], defaults[k]) && !equal(local[k], defaults[k]);
+          const changed = base ? !equal(part(local, k), part(base, k)) : equal(part(server, k), part(defaults, k)) && !equal(part(local, k), part(defaults, k));
           if (changed) result[k] = clone(local[k]);
         });
+        result.rules.schedules = mergeSchedules(local.rules.schedules, server.rules.schedules, base?.rules.schedules || []);
         Object.keys(local.days).forEach((d) => {
           const changed = base ? !equal(local.days[d], base.days[d]) : !server.days[d];
           if (changed) result.days[d] = clone(local.days[d]);
@@ -446,7 +487,7 @@
           clients: ok ? d.clients : def.clients,
           base: ok ? d.base : def.base,
           days: d.days && typeof d.days === "object" ? d.days : {},
-          rules: { ...def.rules, ...(d.rules || {}), packMax: { ...def.rules.packMax, ...(d.rules?.packMax || {}) } },
+          rules: { ...def.rules, ...(d.rules || {}), packMax: { ...def.rules.packMax, ...(d.rules?.packMax || {}) }, schedules: Array.isArray(d.rules?.schedules) ? d.rules.schedules : [] },
         };
       }
       async function load() {
@@ -463,7 +504,19 @@
       function baseDay(date) {
         const key = dayKey(date);
         const base = key ? data.base[key] || {} : {};
-        return { items: Object.fromEntries(data.clients.map((c) => [c.id, [...(base[c.id] || [0, 0, 0])]])), extras: [] };
+        const items = Object.fromEntries(data.clients.map((c) => [c.id, [...(base[c.id] || [0, 0, 0])]]));
+        schedulesOn(date).forEach((s) => applySchedule(s, items));
+        return { items, extras: [] };
+      }
+      // Edições em massa que valem na data (só seg a sex), da mais antiga para a mais recente.
+      const scheduleHits = (s, date) => !!dayKey(date) && s.from <= date && (!s.to || date <= s.to) && s.days.includes(dayKey(date));
+      const schedulesOn = (date) => data.rules.schedules.filter((s) => scheduleHits(s, date));
+      function applySchedule(s, items) {
+        s.clients.forEach((id) => {
+          if (!data.clients.some((c) => c.id === id)) return;
+          const old = items[id] || [0, 0, 0];
+          items[id] = s.action === "suspender" ? [0, 0, 0] : old.map((q, i) => s.qty[i] ?? q); // null = não muda
+        });
       }
       const savedDay = (date) => data.days[date];
       const dayData = (date) => savedDay(date) || baseDay(date);
@@ -483,11 +536,12 @@
 
       // ---------- Abas ----------
       function renderTabs() {
-        el("tabs").innerHTML = [["day", "Romaneio do dia"], ["month", "Contagem do mês (financeiro)"], ["base", "Clientes e bases"]]
+        el("tabs").innerHTML = [["day", "Romaneio do dia"], ["bulk", "Edição em massa"], ["month", "Contagem do mês (financeiro)"], ["base", "Clientes e bases"]]
           .map(([id, label]) => `<button type="button" class="tab ${ui.view === id ? "active" : ""}" data-view="${id}">${label}</button>`)
           .join("") + `<span class="badge ${ui.badgeError ? "error" : ""}">${esc(ui.loaded ? ui.badge || "" : "Carregando...")}</span>`;
         document.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { if (ui.view === "base") collectBase(); ui.view = b.dataset.view; render(); }));
         el("viewDay").hidden = ui.view !== "day";
+        el("viewBulk").hidden = ui.view !== "bulk";
         el("viewMonth").hidden = ui.view !== "month";
         el("viewBase").hidden = ui.view !== "base";
       }
@@ -501,6 +555,7 @@
         el("dayInfo").innerHTML = !date
           ? "Escolha a data da entrega."
           : `<strong>${esc(weekday(date))}, ${formatDate(date)}</strong> — ${saved ? "dia salvo (conta no financeiro)." : key ? `mostrando a base de ${esc(weekday(date))}. Ao editar ou imprimir, o dia é salvo.` : "sábado/domingo não tem base; preencha à mão se houver entrega."}`;
+        if (date && !saved) schedulesOn(date).forEach((s) => (el("dayInfo").innerHTML += `<br><strong>Edição em massa:</strong> ${esc(scheduleText(s))}`));
         el("reloadBase").disabled = !date || !key;
         el("printDay").disabled = !date;
         el("printWeek").disabled = !date;
@@ -714,10 +769,90 @@
         Object.entries(maxes).forEach(([t, v]) => { if (Number(v) >= 1) data.rules.packMax[t] = Math.floor(Number(v)); });
       }
 
+      // ---------- Edição em massa ----------
+      const clientNames = (s) => s.clients.map((id) => data.clients.find((c) => c.id === id)?.name).filter(Boolean).join(", ");
+      const actionText = (s) => (s.action === "suspender" ? "Suspender" : TYPES.map(([, l], i) => (s.qty[i] == null ? "" : `${l} ${s.qty[i]}`)).filter(Boolean).join(" · "));
+      const scheduleText = (s) => `${actionText(s)} — ${clientNames(s)}${s.note ? ` (${s.note})` : ""}`;
+      function bulkMessage(text, error = false) {
+        el("bulkMsg").textContent = text;
+        el("bulkMsg").classList.toggle("error", error);
+      }
+      function renderBulk() {
+        const defining = el("bulkAction").value === "definir";
+        document.querySelectorAll("[data-bulk-qty]").forEach((f) => (f.hidden = !defining));
+        el("bulkCancel").hidden = !ui.bulkEdit;
+        el("bulkApply").textContent = ui.bulkEdit ? "Salvar alteração" : "Aplicar edição em massa";
+        el("bulkClients").innerHTML = [1, 2, 3].map((b) => {
+          const list = data.clients.filter((c) => blockOf(c.group) === b);
+          if (!list.length) return "";
+          const all = list.every((c) => ui.bulkSel.has(c.id));
+          return `<div class="bulk-block b-${b}"><label class="check"><input type="checkbox" data-bulk-block="${b}" ${all ? "checked" : ""}> ${BLOCKS[b]} (todos)</label>${list.map((c) => `<label class="check"><input type="checkbox" data-bulk-client="${esc(c.id)}" ${ui.bulkSel.has(c.id) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</div>`;
+        }).join("");
+        const mark = (id, on) => (on ? ui.bulkSel.add(id) : ui.bulkSel.delete(id));
+        document.querySelectorAll("[data-bulk-client]").forEach((i) => (i.onchange = () => { mark(i.dataset.bulkClient, i.checked); renderBulk(); }));
+        document.querySelectorAll("[data-bulk-block]").forEach((i) => (i.onchange = () => {
+          data.clients.filter((c) => blockOf(c.group) === Number(i.dataset.bulkBlock)).forEach((c) => mark(c.id, i.checked));
+          renderBulk();
+        }));
+        const list = data.rules.schedules;
+        const dayNames = (s) => (s.days.length === DAYS.length ? "seg a sex" : s.days.join(", "));
+        el("bulkList").innerHTML = list.length
+          ? `<table class="grid"><thead><tr><th>Período</th><th>Dias</th><th>Clientes</th><th>O que fazer</th><th>Observação</th><th></th></tr></thead><tbody>${list.map((s) => `<tr><td>${formatDate(s.from)} ${s.to ? `a ${formatDate(s.to)}` : "até novo aviso"}${s.to && s.to < today() ? "<br><small>encerrada</small>" : ""}</td><td>${esc(dayNames(s))}</td><td class="left">${esc(clientNames(s))}</td><td>${esc(actionText(s))}</td><td class="left">${esc(s.note)}</td><td><button class="btn small" type="button" data-bulk-edit="${s.id}">Alterar</button> <button class="btn small danger" type="button" data-bulk-del="${s.id}">Remover</button></td></tr>`).join("")}</tbody></table>`
+          : '<p class="hint">Nenhuma edição programada.</p>';
+        const find = (id) => data.rules.schedules.find((s) => s.id === Number(id));
+        document.querySelectorAll("[data-bulk-edit]").forEach((b) => (b.onclick = () => { fillBulk(find(b.dataset.bulkEdit)); renderBulk(); bulkMessage("Altere os campos acima e salve."); el("viewBulk").scrollIntoView(); }));
+        document.querySelectorAll("[data-bulk-del]").forEach((b) => (b.onclick = () => {
+          const s = find(b.dataset.bulkDel);
+          if (!s || !confirm(`Remover esta edição?\n${scheduleText(s)}\nOs dias ainda não salvos voltam para a base.`)) return;
+          data.rules.schedules = data.rules.schedules.filter((x) => x.id !== s.id);
+          if (ui.bulkEdit === s.id) fillBulk(null);
+          save(); renderBulk(); bulkMessage("Edição removida.");
+        }));
+      }
+      // Preenche o formulário com uma edição existente (ou limpa, com null).
+      function fillBulk(s) {
+        ui.bulkEdit = s?.id || null;
+        ui.bulkSel = new Set(s?.clients || []);
+        el("bulkFrom").value = s?.from || "";
+        el("bulkTo").value = s?.to || "";
+        el("bulkAction").value = s?.action || "suspender";
+        [0, 1, 2].forEach((i) => (el(`bulkQ${i}`).value = s?.qty?.[i] ?? ""));
+        el("bulkNote").value = s?.note || "";
+        el("bulkSaved").checked = false;
+        document.querySelectorAll("[data-bulk-day]").forEach((i) => (i.checked = !s || s.days.includes(i.dataset.bulkDay)));
+      }
+      function applyBulk() {
+        const s = {
+          id: Math.max(Date.now(), ...data.rules.schedules.map((x) => x.id + 1)),
+          from: el("bulkFrom").value,
+          to: el("bulkTo").value || null,
+          days: [...document.querySelectorAll("[data-bulk-day]")].filter((i) => i.checked).map((i) => i.dataset.bulkDay),
+          clients: data.clients.filter((c) => ui.bulkSel.has(c.id)).map((c) => c.id),
+          action: el("bulkAction").value,
+          qty: [0, 1, 2].map((i) => (el(`bulkQ${i}`).value === "" ? null : Math.max(0, Math.floor(Number(el(`bulkQ${i}`).value) || 0)))),
+          note: el("bulkNote").value.trim(),
+        };
+        if (s.action === "suspender") s.qty = [null, null, null];
+        if (!s.from) return bulkMessage("Informe a data inicial.", true);
+        if (s.to && s.to < s.from) return bulkMessage("A data final é antes da inicial.", true);
+        if (!s.days.length) return bulkMessage("Marque pelo menos um dia da semana.", true);
+        if (!s.clients.length) return bulkMessage("Marque pelo menos um cliente.", true);
+        if (s.action === "definir" && s.qty.every((q) => q === null)) return bulkMessage("Informe a quantidade de pelo menos um pão.", true);
+        const savedDates = Object.keys(data.days).filter((d) => scheduleHits(s, d)).sort();
+        const changeSaved = savedDates.length > 0 && el("bulkSaved").checked;
+        if (changeSaved && !confirm(`Mudar também ${savedDates.length} dia(s) já salvo(s), de ${formatDate(savedDates[0])} a ${formatDate(savedDates[savedDates.length - 1])}? Isso altera a contagem do financeiro.`)) return;
+        data.rules.schedules = [...data.rules.schedules.filter((x) => x.id !== ui.bulkEdit), s];
+        if (changeSaved) savedDates.forEach((d) => applySchedule(s, data.days[d].items));
+        fillBulk(null);
+        save(); renderBulk();
+        bulkMessage(`Edição aplicada.${savedDates.length ? (changeSaved ? ` ${savedDates.length} dia(s) já salvo(s) também mudaram.` : ` ${savedDates.length} dia(s) já salvo(s) no período não mudaram.`) : ""}`);
+      }
+
       // ---------- Render geral ----------
       function render() {
         renderTabs();
         if (ui.view === "day") renderDay();
+        if (ui.view === "bulk") renderBulk();
         if (ui.view === "month") renderMonth();
         if (ui.view === "base") renderBase();
       }
@@ -767,6 +902,11 @@
         data.rules.packMax = { frances: 20, leite: 30, integral: 20 };
         save(); renderBase("Base restaurada.");
       };
+
+      el("bulkDays").innerHTML = DAYS.map(([k, l]) => `<label class="check"><input type="checkbox" data-bulk-day="${k}" checked> ${l.replace("-feira", "")}</label>`).join("");
+      el("bulkAction").onchange = renderBulk;
+      el("bulkApply").onclick = applyBulk;
+      el("bulkCancel").onclick = () => { fillBulk(null); renderBulk(); bulkMessage(""); };
 
       ui.date = today();
       ui.month = ui.date.slice(0, 7);

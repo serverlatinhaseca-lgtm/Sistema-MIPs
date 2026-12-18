@@ -1,7 +1,7 @@
 {
   "name": "portal-mips",
   "private": true,
-  "version": "2.19.5",
+  "version": "2.20.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
