@@ -49,6 +49,13 @@
       .info { padding: 9px 12px; border-radius: 9px; background: var(--cream); color: var(--muted); font-size: 13px; }
       .info strong { color: var(--ink); }
       .warn { padding: 9px 12px; border-radius: 9px; background: var(--warn-bg); color: var(--warn); font-size: 13px; font-weight: 600; margin-bottom: 10px; }
+      .ask { margin-bottom: 12px; padding: 14px; border: 2px solid var(--orange); border-radius: 12px; background: var(--soft); }
+      .ask h3 { margin: 0 0 4px; }
+      .ask label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+      .ask label b { flex: 1; min-width: 200px; }
+      .ask input { width: 110px; min-height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; text-align: right; }
+      .ask .btn { margin-top: 10px; }
+      html[data-theme="dark"] .ask { background: #3a2619; }
       .scroll { overflow-x: auto; }
       table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
       .grid th, .grid td { padding: 5px 7px; border: 1px solid var(--line); text-align: center; white-space: nowrap; }
@@ -138,6 +145,7 @@
             <div class="info" id="convInfo" style="flex:1"></div>
           </div>
           <div id="convWarn"></div>
+          <form class="ask" id="askPrices" hidden></form>
           <div class="scroll" id="itemsTable"></div>
           <div class="toolbar" style="margin-top:10px">
             <button class="btn small" type="button" id="addManual">+ Adicionar item à mão</button>
@@ -342,14 +350,16 @@
         if (own !== undefined && own !== "" && own !== null) return toNum(own);
         return isSum(client) ? 0 : toNum(product.price); // "somar": só vale a tabela do cliente
       }
-      // Cliente "somar" sem preço próprio para o produto = falta preço (não usa a tabela única).
-      const missingPrice = (client, product) => !!product && isSum(client) && !hasOwnPrice(client, product);
+      // Falta preço: cliente "somar" sem preço próprio (não usa a tabela única) ou produto com preço
+      // em branco (`price: null`, cadastrado sozinho a partir do relatório). Zero digitado é preço.
+      const noTablePrice = (p) => p.price === null || p.price === undefined || p.price === "";
+      const missingPrice = (client, product) => !!product && !hasOwnPrice(client, product) && (isSum(client) || noTablePrice(product));
       const hasOwnPrice = (client, product) => !!product && client?.prices?.[product.id] !== undefined;
       const productById = (id) => data.products.find((p) => p.id === id);
 
       // ---------- Estado ----------
       let data = defaultData();
-      const ui = { view: "conv", loaded: false, badge: "", badgeError: false, report: null, clientId: "", manual: [], cliId: "" };
+      const ui = { view: "conv", loaded: false, badge: "", badgeError: false, report: null, clientId: "", manual: [], cliId: "", online: false, registerLater: false, ask: {} };
 
       const el = (id) => document.getElementById(id);
       const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -469,6 +479,7 @@
       let serverMissingSeeds = false;
       function syncFailed(e) {
         ui.loaded = true;
+        ui.online = false;
         const expired = e?.status === 401 || e?.status === 403;
         setBadge(expired ? "Sessão expirada — entre no portal de novo. Nada foi perdido: as alterações sobem sozinhas depois disso." : "Sem conexão com o banco — as alterações ficam guardadas aqui e sobem sozinhas.", true);
         clearTimeout(retryTimer);
@@ -491,6 +502,8 @@
           if (changedMeanwhile) sendAgain = true;
           writeCache();
           ui.loaded = true;
+          ui.online = true;
+          if (ui.registerLater && registerMissing() && ui.view === "conv") renderConv();
           setBadge(changedMeanwhile ? "Salvando no banco..." : "Salvo no banco");
           const typing = /^(INPUT|SELECT)$/.test(document.activeElement?.tagName || "");
           if (cameFromServer && !typing) render();
@@ -664,9 +677,89 @@
       // (é migrado em lateSeeds) e fica como último recurso.
       function mappingFor(item, client) {
         const a = client?.aliases?.[item.key] || data.aliases?.[item.key];
-        if (a) return { productId: a.product || "", factor: toNum(a.factor) || 1, how: "saved" };
+        // Vínculo com produto que foi excluído não vale (senão o item deixaria de ser cobrado sem aviso).
+        if (a && (!a.product || productById(a.product))) return { productId: a.product || "", factor: toNum(a.factor) || 1, how: "saved" };
         const p = autoMatch(item.label, client);
         return { productId: p ? p.id : "", factor: autoFactor(item, p), how: p ? "auto" : "none" };
+      }
+      // ---------- Produto novo: cadastra sozinho e pergunta só o preço ----------
+      const unitName = (u) => { const x = fold(u).trim(); return /^(g|gr|gramas?|kgs?|quilos?|kilos?)$/.test(x) ? "kg" : /^(un|und|unid|unidades?)$/.test(x) ? "und" : x; };
+      // Mesmo produto escrito com outra unidade (Queijo Prato em kg e em gramas) entra uma vez só.
+      const signature = (label) => [...new Set(tokens(label).filter((t) => t !== "kg"))].sort().join(" ") + "|" + weightOf(label) + "|" + (fold(label).match(/\d+(?:[.,]\d+)?\s*(?:ml|lt|l)\b/) || [""])[0].replace(/\s/g, "");
+      // Cadastra na tabela única, sem preço (`price: null`, `novo: true`), os itens que não casam com
+      // nenhum produto. Só depois de ler o banco: com dados velhos, duplicaria produto já cadastrado.
+      function registerMissing() {
+        const client = clientById(ui.clientId);
+        if (!ui.report || !client) return false;
+        ui.registerLater = !ui.online;
+        if (!ui.online) return false;
+        const missing = ui.report.items.filter((i) => mappingFor(i, client).how === "none");
+        const created = new Map();
+        missing.forEach((item) => {
+          const sig = signature(item.label);
+          if (created.has(sig)) return;
+          const name = item.label.replace(/\s*\((kgs?|g|gr|gramas?|quilos?|kilos?)\)\s*$/i, "").trim() || item.label;
+          const p = { id: newId("p"), name, price: null, unit: unitName(item.unit), novo: true };
+          data.products.push(p);
+          created.set(sig, p);
+        });
+        // O nome costuma bastar para reconhecer; quando não basta, guarda o vínculo no cliente.
+        missing.forEach((item) => {
+          const p = created.get(signature(item.label));
+          if (mappingFor(item, client).productId !== p.id) client.aliases = { ...(client.aliases || {}), [item.key]: { product: p.id, factor: autoFactor(item, p) } };
+        });
+        if (missing.length) save();
+        return missing.length > 0;
+      }
+      // Cadastrado sozinho, ainda sem preço e sem uso (o item foi ligado a outro produto): sai da tabela.
+      function dropUnused(id) {
+        const p = productById(id);
+        if (!p || !p.novo || !noTablePrice(p)) return;
+        const linked = data.clients.some((c) => (c.prices && id in c.prices) || Object.values(c.aliases || {}).some((a) => a.product === id));
+        const inReport = ui.manual.some((m) => m.productId === id) || ui.report.items.some((i) => mappingFor(i, clientById(ui.clientId)).productId === id);
+        if (!linked && !inReport) data.products = data.products.filter((x) => x.id !== id);
+      }
+      function renderAsk(client, sums) {
+        const box = el("askPrices");
+        const list = sums.filter((x) => x.noPrice);
+        box.hidden = !list.length;
+        if (!list.length) { box.innerHTML = ""; return; }
+        const news = list.filter((x) => x.product.novo).length;
+        box.innerHTML = `<h3>${news ? `${news} produto(s) novo(s) cadastrado(s) — qual é o preço?` : "Falta o preço"}</h3>
+          <div class="hint">${isSum(client) ? `O preço vale só para ${esc(client.name)}.` : "O preço vai para a tabela única, para todos os clientes."} Até lá conta R$ 0,00. Se já existe com outro nome, ou não é para cobrar, escolha na tabela abaixo.</div>
+          ${list.map((x) => `<label><b>${esc(x.product.name)}</b><span class="hint">${fmt(x.qty, 3)} ${esc(x.product.unit || "")}</span> R$ <input data-ask="${esc(x.product.id)}" value="${esc(ui.ask[x.product.id] || "")}" inputmode="decimal" placeholder="0,00" autocomplete="off" />${x.product.unit ? `<span class="hint">por ${esc(x.product.unit)}</span>` : ""}</label>`).join("")}
+          <button type="submit" class="btn primary">Salvar preços</button> <span class="msg error" id="askMsg"></span>`;
+        box.querySelectorAll("[data-ask]").forEach((inp) => (inp.oninput = () => { ui.ask[inp.dataset.ask] = inp.value; }));
+      }
+      const focusAsk = () => document.querySelector("#askPrices [data-ask]")?.focus();
+      // Grava os preços digitados; devolve os nomes dos que não são um valor válido.
+      function applyAsk() {
+        const client = clientById(ui.clientId);
+        const bad = [];
+        let saved = false;
+        Object.entries(ui.ask).forEach(([id, text]) => {
+          const p = productById(id);
+          if (!p || !String(text).trim()) return;
+          const clean = String(text).replace(/r\$|\s/gi, "");
+          const value = /^[\d.,]+$/.test(clean) ? parseNum(clean) : 0;
+          if (!(value > 0)) { bad.push(p.name); return; }
+          if (isSum(client)) client.prices = { ...(client.prices || {}), [id]: value };
+          else p.price = value;
+          delete p.novo;
+          delete ui.ask[id];
+          saved = true;
+        });
+        if (saved) save();
+        return bad;
+      }
+      // Antes de salvar/imprimir: aproveita o que já foi digitado e avisa se ainda falta preço.
+      function pricesReady() {
+        applyAsk();
+        renderConv();
+        const names = compute(clientById(ui.clientId)).sums.filter((x) => x.noPrice).map((x) => x.product.name);
+        if (!names.length || confirm(`Falta o preço de: ${names.join(", ")}.\nVai contar como R$ 0,00. Continuar assim mesmo?`)) return true;
+        focusAsk();
+        return false;
       }
       function detectClient(report) {
         const hay = fold(report.clientName);
@@ -743,8 +836,7 @@
         if (!detected) warn += `<div class="warn">O cliente "${esc(rep.clientName)}" não está cadastrado — confira se o cliente escolhido acima é o certo${rep.clientName ? ` ou <button type="button" class="btn link" id="newFromPdf">cadastre "${esc(rep.clientName)}" com as mesmas regras de ${esc(client.name)}</button>` : ""}.</div>`;
         if (missing.length) warn += `<div class="warn">${missing.length} item(ns) sem produto na tabela (em amarelo). Escolha o produto ou deixe "não cobrar" — a escolha fica guardada.</div>`;
         const sum = isSum(client);
-        const noPrice = r.sums.filter((s) => s.noPrice);
-        if (noPrice.length) warn += `<div class="warn">Sem preço na tabela de ${esc(client.name)}: ${noPrice.map((s) => esc(s.product.name)).join(", ")}. Cadastre em "Regras dos clientes" → "Preços deste cliente" (até lá conta R$ 0,00).</div>`;
+        renderAsk(client, r.sums);
         if (!sum && Math.round(r.pctSum) !== 100) warn +=`<div class="warn">A divisão da conversão soma ${fmt(r.pctSum)}% (deveria ser 100%). Ajuste em "Regras dos clientes".</div>`;
         el("convWarn").innerHTML = warn;
 
@@ -756,7 +848,7 @@
               <td>—</td><td class="right">${x.noPrice ? "sem preço" : x.product ? money(x.price) + (x.own ? `<br><span class="tag">preço ${esc(client.name)}</span>` : "") : "—"}</td><td class="right">${money(x.value)}</td>
               <td><button type="button" class="btn small danger" data-man-del="${x.index}">×</button></td></tr>`;
           }
-          const cls = x.how === "none" ? "missing" : !x.product ? "ignored" : "";
+          const cls = x.how === "none" || x.noPrice ? "missing" : !x.product ? "ignored" : "";
           const tag = x.how === "saved" ? `<span class="tag">guardado</span>` : x.how === "auto" ? `<span class="tag">automático</span>` : "";
           return `<tr class="${cls}"><td class="left">${esc(x.item.label)}</td><td>${esc(x.item.unit || "—")}</td><td class="right">${fmt(x.item.qty, 3)}</td>
             <td><div class="pick"><select data-map="${esc(x.item.key)}">${productOptions(client, x.productId, x.how === "none" ? "— escolha o produto —" : "— não cobrar —")}</select>${tag}</div></td>
@@ -810,6 +902,7 @@
         if (!client) return;
         const cur = mappingFor(item, client);
         client.aliases = { ...(client.aliases || {}), [key]: { product: cur.productId, factor: cur.factor, ...patch } };
+        dropUnused(cur.productId);
         save();
         renderConv();
       }
@@ -823,12 +916,18 @@
           const rep = parseReport(await pdfLines(file));
           if (!rep.items.length) throw new Error("Não encontrei itens neste PDF. Ele é um \"Relatório de Clientes\"?");
           rep.fileName = file.name;
+          // Traz do banco o que outra pessoa já cadastrou antes de decidir o que é produto novo.
+          ui.online = false;
+          await Promise.race([syncNow(), new Promise((ok) => setTimeout(ok, 5000))]);
           ui.report = rep;
           ui.manual = [];
+          ui.ask = {};
           const c = detectClient(rep);
           if (c) ui.clientId = c.id;
           el("dropName").textContent = `${file.name} — clique ou arraste outro PDF para trocar.`;
+          registerMissing();
           renderConv();
+          focusAsk();
         } catch (e) {
           el("dropName").textContent = "O arquivo é lido só neste navegador — não é enviado ao servidor.";
           el("convMsg").textContent = e.message || "Não foi possível ler o PDF.";
@@ -837,7 +936,7 @@
 
       function saveHistory() {
         const client = clientById(ui.clientId);
-        if (!client || !ui.report) return;
+        if (!client || !ui.report || !pricesReady()) return;
         const r = compute(client);
         data.history.unshift({
           id: newId("h"),
@@ -859,7 +958,7 @@
 
       function printConv() {
         const client = clientById(ui.clientId);
-        if (!client || !ui.report) return;
+        if (!client || !ui.report || !pricesReady()) return;
         const r = compute(client);
         if (isSum(client)) {
           el("printArea").innerHTML = `<h1>Romaneio — ${esc(client.name)}</h1>
@@ -970,7 +1069,7 @@
         const aliases = Object.entries(data.aliases || {});
         el("prodBody").innerHTML = `
           <div class="scroll"><table class="grid"><thead><tr><th>Produto</th><th>Preço un.</th><th>Unid.</th><th>Preço diferente em</th><th></th></tr></thead><tbody>
-            ${data.products.map((p) => `<tr><td><input data-pr="${esc(p.id)}" data-f="name" value="${esc(p.name)}" style="min-width:280px" /></td><td><input class="n" data-pr="${esc(p.id)}" data-f="price" value="${esc(String(p.price).replace(".", ","))}" inputmode="decimal" /></td>
+            ${data.products.map((p) => `<tr><td><input data-pr="${esc(p.id)}" data-f="name" value="${esc(p.name)}" style="min-width:280px" /></td><td><input class="n" data-pr="${esc(p.id)}" data-f="price" placeholder="sem preço" value="${esc(String(p.price ?? "").replace(".", ","))}" inputmode="decimal" /></td>
               <td><input data-pr="${esc(p.id)}" data-f="unit" value="${esc(p.unit || "")}" style="width:60px;min-width:60px" placeholder="und" title="Só para mostrar na soma (ex.: kg, und)" /></td>
               <td class="left hint">${esc(owners(p.id).join(", "))}</td><td><button type="button" class="btn small danger" data-pr-del="${esc(p.id)}">×</button></td></tr>`).join("")}
           </tbody></table></div>
@@ -982,7 +1081,8 @@
         body.querySelectorAll("[data-pr]").forEach((inp) => (inp.oninput = () => {
           const row = productById(inp.dataset.pr); // pelo id: a posição muda quando outra aba mexe na lista
           if (!row) return;
-          row[inp.dataset.f] = inp.dataset.f === "price" ? toNum(inp.value) : inp.value;
+          row[inp.dataset.f] = inp.dataset.f !== "price" ? inp.value : inp.value.trim() ? toNum(inp.value) : null;
+          if (!noTablePrice(row)) delete row.novo;
           save();
         }));
         body.querySelectorAll("[data-pr-del]").forEach((b) => (b.onclick = () => {
@@ -1028,7 +1128,14 @@
       ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
       ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
       drop.addEventListener("drop", (e) => openPdf(e.dataTransfer.files[0]));
-      el("convClient").onchange = (e) => { ui.clientId = e.target.value; ui.manual.forEach((m) => (m.productId = "")); renderConv(); };
+      el("convClient").onchange = (e) => { ui.clientId = e.target.value; ui.manual.forEach((m) => (m.productId = "")); ui.ask = {}; registerMissing(); renderConv(); };
+      el("askPrices").onsubmit = (e) => {
+        e.preventDefault();
+        const bad = applyAsk();
+        renderConv();
+        if (bad.length) el("askMsg").textContent = `Preço inválido: ${bad.join(", ")}.`;
+        focusAsk();
+      };
       el("addManual").onclick = () => { ui.manual.push({ productId: "", qty: 1 }); renderConv(); };
       el("saveHist").onclick = saveHistory;
       el("printConv").onclick = printConv;
